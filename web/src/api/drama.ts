@@ -67,8 +67,8 @@ export const dramaAPI = {
     return request.put(`/dramas/${id}/progress`, data)
   },
 
-  generateStoryboard(episodeId: string) {
-    return request.post(`/episodes/${episodeId}/storyboards`)
+  generateStoryboard(episodeId: string, model?: string, language?: string) {
+    return request.post(`/episodes/${episodeId}/storyboards`, { model, language })
   },
 
   getBackgrounds(episodeId: string) {
@@ -160,5 +160,9 @@ export const dramaAPI = {
 
   deleteStoryboard(storyboardId: number) {
     return request.delete(`/storyboards/${storyboardId}`)
+  },
+
+  regenerateStoryboardAttributes(storyboardId: number, model?: string, language?: string) {
+    return request.post<{ task_id: string; status: string; message: string }>(`/storyboards/${storyboardId}/regenerate`, { model, language })
   }
 }

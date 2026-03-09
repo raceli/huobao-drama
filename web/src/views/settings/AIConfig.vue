@@ -290,6 +290,18 @@ const providerConfigs: Record<AIServiceType, ProviderConfig[]> = {
       ],
     },
     { id: "openai", name: "OpenAI", models: ["sora-2", "sora-2-pro"] },
+    {
+      id: "google",
+      name: "Google Veo",
+      models: [
+        "veo-001",
+        "veo-2.0",
+        "veo3",
+        "veo-3",
+        "veo-3.0",
+        "veo-3.0-generate-001",
+      ],
+    },
     //    { id: 'minimax', name: 'MiniMax', models: ['MiniMax-Hailuo-2.3', 'MiniMax-Hailuo-2.3-Fast', 'MiniMax-Hailuo-02'] }
   ],
 };
@@ -313,6 +325,12 @@ const availableProviders = computed(() => {
 const availableModels = computed(() => {
   if (!form.provider) return [];
 
+  const models = new Set<string>();
+  const providerConfig = providerConfigs[form.service_type]?.find(
+    (p) => p.id === form.provider,
+  );
+  providerConfig?.models.forEach((m) => models.add(m));
+
   // 从已激活的配置中提取该 provider 的所有模型
   const activeConfigsForProvider = configs.value.filter(
     (c) =>
@@ -321,8 +339,6 @@ const availableModels = computed(() => {
       c.is_active,
   );
 
-  // 提取所有模型，去重
-  const models = new Set<string>();
   activeConfigsForProvider.forEach((config) => {
     config.model.forEach((m) => models.add(m));
   });

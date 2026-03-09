@@ -53,6 +53,28 @@
                 </div>
                 <div class="shot-actions">
                   <span class="shot-duration">{{ shot.duration }}s</span>
+                  <el-dropdown
+                    trigger="click"
+                    @command="(lang: string) => handleRegenerateStoryboard(shot, lang)"
+                    class="refresh-dropdown"
+                  >
+                    <span class="el-dropdown-link" @click.stop>
+                      <el-button
+                        link
+                        type="primary"
+                        :icon="Refresh"
+                        :loading="regeneratingShotId === shot.id"
+                        class="refresh-btn"
+                        title="重新生成属性"
+                      />
+                    </span>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item command="zh">中文生成</el-dropdown-item>
+                        <el-dropdown-item command="en">英文生成</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
                   <el-button
                     link
                     type="danger"
@@ -100,6 +122,26 @@
             v-if="currentStoryboard"
           >
             <div v-if="currentStoryboard" class="shot-editor-new">
+              <div
+                class="editor-actions"
+                style="
+                  display: flex;
+                  justify-content: flex-end;
+                  margin-bottom: 12px;
+                  padding-right: 4px;
+                "
+              >
+                <el-button
+                  type="primary"
+                  size="small"
+                  :icon="Check"
+                  :loading="isSaving"
+                  @click="handleSaveStoryboard"
+                >
+                  {{ $t("common.save") || "保存修改" }}
+                </el-button>
+              </div>
+
               <!-- 场景(Scene) -->
               <div class="scene-section">
                 <div class="section-label">
@@ -729,7 +771,7 @@
                       <el-slider
                         v-model="videoDuration"
                         :min="4"
-                        :max="10"
+                        :max="isVeo3Model(selectedVideoModel) ? 8 : 10"
                         :step="1"
                         show-stops
                         style="flex: 1"
@@ -739,6 +781,20 @@
                         }}{{ $t("professionalEditor.seconds") }}</span
                       >
                     </div>
+                  </div>
+
+                  <!-- 视频提示词 -->
+                  <div class="param-row" style="align-items: flex-start">
+                    <span class="param-label" style="margin-top: 6px"
+                      >Prompt</span
+                    >
+                    <el-input
+                      v-model="videoPrompt"
+                      type="textarea"
+                      :rows="3"
+                      placeholder="视频生成提示词（默认同步镜头描述）"
+                      resize="none"
+                    />
                   </div>
                 </div>
 
@@ -1293,6 +1349,50 @@
                               <Close />
                             </el-icon>
                           </div>
+                        </div>
+                      </div>
+                      <div
+                        style="
+                          margin-top: 12px;
+                          font-size: 12px;
+                          color: #606266;
+                          text-align: left;
+                        "
+                      >
+                        关键帧 ({{ firstLastKeyframeImages.length }})
+                      </div>
+                      <div
+                        style="
+                          margin-top: 8px;
+                          display: flex;
+                          gap: 8px;
+                          flex-wrap: wrap;
+                          justify-content: center;
+                        "
+                      >
+                        <div
+                          v-for="img in firstLastKeyframeImages"
+                          :key="img.id"
+                          class="image-slot image-slot-small"
+                          style="width: 72px; height: 48px"
+                          @click="removeSelectedImage(img.id)"
+                        >
+                          <img
+                            :src="img.image_url"
+                            alt=""
+                            style="width: 100%; height: 100%; object-fit: cover"
+                          />
+                          <div class="image-slot-remove">
+                            <el-icon :size="14" color="#fff">
+                              <Close />
+                            </el-icon>
+                          </div>
+                        </div>
+                        <div
+                          v-if="firstLastKeyframeImages.length === 0"
+                          style="color: #909399"
+                        >
+                          可在上方素材里选择 frame_type=key 的图片作为关键帧
                         </div>
                       </div>
                     </div>
@@ -2046,6 +2146,7 @@ import {
   Box,
   Crop,
   FolderAdd,
+  Refresh,
 } from "@element-plus/icons-vue";
 import { dramaAPI } from "@/api/drama";
 import { propAPI } from "@/api/prop";
@@ -2084,6 +2185,7 @@ const props = ref<any[]>([]);
 const showPropSelector = ref(false);
 
 const currentStoryboardId = ref<string | null>(null);
+const regeneratingShotId = ref<string | null>(null);
 const activeTab = ref("shot");
 const showSceneSelector = ref(false);
 const showCharacterSelector = ref(false);
@@ -2106,6 +2208,7 @@ const selectedCharacters = ref<number[]>([]);
 const narrativeTab = ref("shot-prompt");
 
 // 图片生成相关状态
+const selectedImageModel = ref("google/gemini-3.1-flash-image-preview"); // 默认图片模型 Nano Banana 2
 const selectedFrameType = ref<FrameType>("first");
 const panelCount = ref(3);
 const generatingPromptStates = ref<Record<string, boolean>>({}); // 按 "镜头ID_帧类型" 记录生成状态
@@ -2136,6 +2239,7 @@ const cropImageData = ref<ImageGeneration | null>(null);
 
 // 视频生成相关状态
 const videoDuration = ref(5); // 默认5秒，会根据镜头duration自动更新
+const videoPrompt = ref(""); // 视频生成专用提示词
 const selectedVideoFrameType = ref<FrameType>("first");
 const selectedImagesForVideo = ref<number[]>([]);
 const selectedLastImageForVideo = ref<number | null>(null);
@@ -2265,10 +2369,46 @@ const defaultModelCapabilities: Record<
     supportTextOnly: true,
     maxImages: 1,
   },
+  "veo-3": {
+    supportSingleImage: true,
+    supportMultipleImages: true,
+    supportFirstLastFrame: true,
+    supportTextOnly: true,
+    maxImages: 6,
+  },
+  "veo-3.0": {
+    supportSingleImage: true,
+    supportMultipleImages: true,
+    supportFirstLastFrame: true,
+    supportTextOnly: true,
+    maxImages: 6,
+  },
+  "veo-3.0-generate-001": {
+    supportSingleImage: true,
+    supportMultipleImages: true,
+    supportFirstLastFrame: true,
+    supportTextOnly: true,
+    maxImages: 6,
+  },
+  "veo3": {
+    supportSingleImage: true,
+    supportMultipleImages: true,
+    supportFirstLastFrame: true,
+    supportTextOnly: true,
+    maxImages: 6,
+  },
+};
+
+const isVeo3Model = (modelName: string): boolean => {
+  const model = modelName.toLowerCase();
+  return model.includes("veo3") || model.includes("veo-3");
 };
 
 // 从模型名称提取provider
 const extractProviderFromModel = (modelName: string): string => {
+  if (modelName.toLowerCase().includes("veo")) {
+    return "google";
+  }
   if (modelName.startsWith("doubao-") || modelName.startsWith("seedance")) {
     return "doubao";
   }
@@ -2631,21 +2771,41 @@ watch(currentFramePrompt, (newPrompt) => {
   }
 });
 
-// 监听视频模型切换，清空已选图片和参考图模式
+// 监听视频模型切换，清空已选图片
 watch(selectedVideoModel, () => {
   selectedImagesForVideo.value = [];
   selectedLastImageForVideo.value = null;
-  selectedReferenceMode.value = "";
+
+  // 如果当前是Veo3，且尚未选择模式（或模式不兼容），则默认为首尾帧模式
+  // 否则保留用户当前的选择
+  if (isVeo3Model(selectedVideoModel.value)) {
+    if (!selectedReferenceMode.value || selectedReferenceMode.value === "none") {
+      selectedReferenceMode.value = "first_last";
+    }
+    // 强制修正时长
+    if (videoDuration.value < 4) videoDuration.value = 4;
+    if (videoDuration.value > 8) videoDuration.value = 8;
+  }
 });
 
 // 监听镜头切换，自动更新视频时长
 watch(currentStoryboard, (newStoryboard) => {
   if (newStoryboard?.duration) {
     // 如果镜头有duration字段，使用镜头的时长
-    videoDuration.value = Math.round(newStoryboard.duration);
+    let duration = Math.round(newStoryboard.duration);
+    if (isVeo3Model(selectedVideoModel.value)) {
+      duration = Math.min(8, Math.max(4, duration));
+    }
+    videoDuration.value = duration;
   } else {
     // 否则使用默认值5秒
     videoDuration.value = 5;
+  }
+  // 同步Prompt
+  if (newStoryboard?.description) {
+    videoPrompt.value = newStoryboard.description;
+  } else {
+    videoPrompt.value = "";
   }
 });
 
@@ -2764,6 +2924,36 @@ const showSceneImage = () => {
 };
 
 // 保存分镜字段
+const isSaving = ref(false);
+
+const handleSaveStoryboard = async () => {
+  if (!currentStoryboard.value) return;
+  isSaving.value = true;
+  try {
+    const updateData: any = {
+      shot_type: currentStoryboard.value.shot_type,
+      movement: currentStoryboard.value.movement,
+      angle: currentStoryboard.value.angle,
+      action: currentStoryboard.value.action,
+      result: currentStoryboard.value.result,
+      dialogue: currentStoryboard.value.dialogue,
+      description: currentStoryboard.value.description,
+      sound_effect: currentStoryboard.value.sound_effect,
+    };
+
+    await dramaAPI.updateStoryboard(
+      currentStoryboard.value.id.toString(),
+      updateData,
+    );
+    ElMessage.success("保存成功");
+  } catch (error: any) {
+    console.error("保存分镜失败:", error);
+    ElMessage.error("保存失败: " + (error.message || "未知错误"));
+  } finally {
+    isSaving.value = false;
+  }
+};
+
 const saveStoryboardField = async (fieldName: string) => {
   if (!currentStoryboard.value) return;
   try {
@@ -2997,6 +3187,8 @@ const generateFrameImage = async () => {
   try {
     // 收集参考图片的 local_path
     const referenceImages: string[] = [];
+    // 收集角色ID
+    const characterIds: number[] = [];
 
     // 1. 添加场景图片（从background字段获取 local_path）
     if (currentStoryboard.value.background?.local_path) {
@@ -3007,6 +3199,9 @@ const generateFrameImage = async () => {
     const storyboardCharacters = currentStoryboardCharacters.value;
     if (storyboardCharacters && storyboardCharacters.length > 0) {
       storyboardCharacters.forEach((char: any) => {
+        if (char.id) {
+          characterIds.push(char.id);
+        }
         if (char.local_path) {
           referenceImages.push(char.local_path);
         }
@@ -3019,6 +3214,8 @@ const generateFrameImage = async () => {
       storyboard_id: currentStoryboard.value.id,
       image_type: "storyboard",
       frame_type: selectedFrameType.value,
+      model: selectedImageModel.value, // 传递选中的图片模型
+      character_ids: characterIds.length > 0 ? characterIds : undefined, // 传递角色ID列表
       reference_images:
         referenceImages.length > 0 ? referenceImages : undefined,
     });
@@ -3205,9 +3402,9 @@ const handleImageSelect = (imageId: number) => {
   }
 
   // 获取当前点击的图片对象
-  const clickedImage = videoReferenceImages.value.find(
-    (img) => img.id === imageId,
-  );
+  const clickedImage =
+    videoReferenceImages.value.find((img) => img.id === imageId) ||
+    previousStoryboardLastFrames.value.find((img) => img.id === imageId);
   if (!clickedImage) return;
 
   // 根据选择的参考图模式处理
@@ -3218,21 +3415,38 @@ const handleImageSelect = (imageId: number) => {
       break;
 
     case "first_last":
-      // 首尾帧模式：根据图片类型分别处理
       const frameType = clickedImage.frame_type;
-
-      if (
-        frameType === "first" ||
-        frameType === "panel" ||
-        frameType === "key"
-      ) {
-        // 首帧：直接替换
-        selectedImagesForVideo.value = [imageId];
+      if (frameType === "first" || frameType === "panel") {
+        if (selectedImagesForVideo.value.length === 0) {
+          selectedImagesForVideo.value = [imageId];
+        } else {
+          selectedImagesForVideo.value[0] = imageId;
+        }
+      } else if (frameType === "key") {
+        if (selectedImagesForVideo.value.length === 0) {
+          ElMessage.warning("请先选择首帧，再添加关键帧");
+          return;
+        }
+        const capability = currentModelCapability.value;
+        const maxKeyframes = Math.max((capability?.maxImages || 6) - 2, 0);
+        const currentKeyframes = selectedImagesForVideo.value.slice(1);
+        if (currentKeyframes.length >= maxKeyframes) {
+          ElMessage.warning(`关键帧最多${maxKeyframes}张`);
+          return;
+        }
+        selectedImagesForVideo.value.push(imageId);
       } else if (frameType === "last") {
-        // 尾帧：设置到单独的变量
         selectedLastImageForVideo.value = imageId;
+        // 智能提示：如果还没选首帧，提示用户
+        if (selectedImagesForVideo.value.length === 0) {
+          ElMessage.info(
+            "已选择尾帧。请继续选择首帧，或切换到“单图”模式以仅使用该图片生成。",
+          );
+        }
       } else {
-        ElMessage.warning("首尾帧模式下，请选择首帧或尾帧类型的图片");
+        ElMessage.warning(
+          "首尾帧模式下，请选择首帧、关键帧或尾帧类型的图片",
+        );
       }
       break;
 
@@ -3294,6 +3508,18 @@ const lastFrameSlotImage = computed(() => {
   );
 });
 
+const firstLastKeyframeImages = computed(() => {
+  if (selectedReferenceMode.value !== "first_last") return [];
+  const keyframeIds = selectedImagesForVideo.value.slice(1);
+  return keyframeIds
+    .map(
+      (id) =>
+        videoReferenceImages.value.find((img) => img.id === id) ||
+        previousStoryboardLastFrames.value.find((img) => img.id === id),
+    )
+    .filter((img) => img && img.image_url);
+});
+
 // 移除已选择的图片
 const removeSelectedImage = (imageId: number) => {
   // 检查是否是尾帧
@@ -3329,6 +3555,14 @@ const generateVideo = async () => {
     ElMessage.warning("请选择参考图片");
     return;
   }
+  if (
+    selectedReferenceMode.value === "first_last" &&
+    isVeo3Model(selectedVideoModel.value) &&
+    !selectedLastImageForVideo.value
+  ) {
+    ElMessage.warning("Veo3 模式下请至少选择首帧和尾帧");
+    return;
+  }
 
   // 获取第一张选中的图片（仅在需要图片的模式下）
   let selectedImage = null;
@@ -3360,11 +3594,14 @@ const generateVideo = async () => {
       drama_id: dramaId.toString(),
       storyboard_id: currentStoryboard.value.id,
       prompt:
+        videoPrompt.value ||
         currentStoryboard.value.video_prompt ||
         currentStoryboard.value.action ||
         currentStoryboard.value.description ||
         "",
-      duration: videoDuration.value,
+      duration: isVeo3Model(selectedVideoModel.value)
+        ? Math.min(8, Math.max(4, videoDuration.value || 5))
+        : videoDuration.value,
       provider: provider,
       model: selectedVideoModel.value,
       reference_mode: selectedReferenceMode.value,
@@ -3383,7 +3620,6 @@ const generateVideo = async () => {
         break;
 
       case "first_last":
-        // 首尾帧模式（同时搜索当前镜头图片和上一镜头尾帧）
         const firstImage =
           videoReferenceImages.value.find(
             (img) => img.id === selectedImagesForVideo.value[0],
@@ -3399,16 +3635,42 @@ const generateVideo = async () => {
             (img) => img.id === selectedLastImageForVideo.value,
           );
 
+        // 强校验：如果找不到首尾帧图片对象，阻止生成并提示
+        if (!firstImage) {
+          ElMessage.error("未找到选中的首帧图片，请尝试刷新页面");
+          generatingVideo.value = false;
+          return;
+        }
+        if (!lastImage) {
+          ElMessage.error("未找到选中的尾帧图片，请尝试刷新页面");
+          generatingVideo.value = false;
+          return;
+        }
+
         // 优先使用 local_path
-        if (firstImage?.local_path) {
+        if (firstImage.local_path) {
           requestParams.first_frame_local_path = firstImage.local_path;
-        } else if (firstImage?.image_url) {
+        } else if (firstImage.image_url) {
           requestParams.first_frame_url = firstImage.image_url;
         }
-        if (lastImage?.local_path) {
+        if (lastImage.local_path) {
           requestParams.last_frame_local_path = lastImage.local_path;
-        } else if (lastImage?.image_url) {
+        } else if (lastImage.image_url) {
           requestParams.last_frame_url = lastImage.image_url;
+        }
+        if (selectedImagesForVideo.value.length > 1) {
+          const keyframes = selectedImagesForVideo.value
+            .slice(1)
+            .map(
+              (id) =>
+                videoReferenceImages.value.find((img) => img.id === id) ||
+                previousStoryboardLastFrames.value.find((img) => img.id === id),
+            )
+            .filter((img) => img && (img.local_path || img.image_url))
+            .map((img) => img.local_path || img.image_url);
+          if (keyframes.length > 0) {
+            requestParams.reference_image_urls = keyframes;
+          }
         }
         break;
 
@@ -3949,6 +4211,61 @@ const handleAddStoryboard = async () => {
   } catch (error: any) {
     console.error("添加分镜失败:", error);
     ElMessage.error(error.message || "添加分镜失败");
+  }
+};
+
+// 重新生成分镜属性
+const handleRegenerateStoryboard = async (
+  storyboard: any,
+  language: string = "zh",
+) => {
+  if (regeneratingShotId.value) return;
+
+  try {
+    const langText = language === "en" ? "英文" : "中文";
+    await ElMessageBox.confirm(
+      `确定要使用${langText}重新生成该镜头的属性吗？这将覆盖当前的动作、结果、氛围等描述。`,
+      "确认重新生成",
+      {
+        confirmButtonText: "确定",
+        cancelButtonText: "取消",
+        type: "warning",
+      },
+    );
+
+    regeneratingShotId.value = storyboard.id;
+    ElMessage.info("正在重新生成分镜属性...");
+
+    const result = await dramaAPI.regenerateStoryboardAttributes(
+      Number(storyboard.id),
+      undefined,
+      language,
+    );
+
+    // 轮询任务状态
+    const pollTask = async () => {
+      while (true) {
+        const task = await taskAPI.getStatus(result.task_id);
+        if (task.status === "completed") {
+          return task.result;
+        } else if (task.status === "failed") {
+          throw new Error(task.message || task.error || "生成失败");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    };
+
+    await pollTask();
+
+    ElMessage.success("分镜属性已更新");
+    await loadData(); // 重新加载数据
+  } catch (error: any) {
+    if (error !== "cancel") {
+      console.error("重新生成分镜失败:", error);
+      ElMessage.error(error.message || "重新生成失败");
+    }
+  } finally {
+    regeneratingShotId.value = null;
   }
 };
 

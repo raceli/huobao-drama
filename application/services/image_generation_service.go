@@ -340,23 +340,36 @@ func (s *ImageGenerationService) completeImageGeneration(imageGenID uint, result
 
 	// 下载图片到本地存储并保存相对路径到数据库
 	var localPath *string
-	if s.localStorage != nil && result.ImageURL != "" &&
-		(strings.HasPrefix(result.ImageURL, "http://") || strings.HasPrefix(result.ImageURL, "https://")) {
-		downloadResult, err := s.localStorage.DownloadFromURLWithPath(result.ImageURL, "images")
+	if s.localStorage != nil && result.ImageURL != "" {
+		var downloadResult *storage.DownloadResult
+		var err error
+
+		if strings.HasPrefix(result.ImageURL, "http://") || strings.HasPrefix(result.ImageURL, "https://") {
+			// 下载远程图片
+			downloadResult, err = s.localStorage.DownloadFromURLWithPath(result.ImageURL, "images")
+		} else if strings.HasPrefix(result.ImageURL, "data:image/") {
+			// 处理 base64 图片
+			fmt.Printf("[ImageGen] Detected base64 image data, saving to local storage, id: %d\n", imageGenID)
+			downloadResult, err = s.localStorage.SaveBase64(result.ImageURL, "images")
+		}
+
 		if err != nil {
 			errStr := err.Error()
 			if len(errStr) > 200 {
 				errStr = errStr[:200] + "..."
 			}
-			s.log.Warnw("Failed to download image to local storage",
+			s.log.Warnw("Failed to save image to local storage",
 				"error", errStr,
 				"id", imageGenID,
-				"original_url", truncateImageURL(result.ImageURL))
-		} else {
+				"url", truncateImageURL(result.ImageURL))
+		} else if downloadResult != nil {
 			localPath = &downloadResult.RelativePath
-			s.log.Infow("Image downloaded to local storage",
+			if downloadResult.URL != "" {
+				result.ImageURL = downloadResult.URL
+			}
+			s.log.Infow("Image saved to local storage",
 				"id", imageGenID,
-				"original_url", truncateImageURL(result.ImageURL),
+				"url", truncateImageURL(result.ImageURL),
 				"local_path", downloadResult.RelativePath)
 		}
 	}
@@ -497,11 +510,20 @@ func (s *ImageGenerationService) getImageClient(provider string) (image.ImageCli
 		model = config.Model[0]
 	}
 
-	// 使用配置中的 provider，如果没有则使用传入的 provider
+	// 使用配置中的 provider，如果没有则使用传入 the provider
 	actualProvider := config.Provider
 	if actualProvider == "" {
 		actualProvider = provider
 	}
+	
+	// 如果提供商是 openai 或者是默认值，但模型名称包含 openrouter 或者是 openrouter.ai 的 URL
+	if (actualProvider == "openai" || actualProvider == "") && 
+		(strings.Contains(strings.ToLower(model), "openrouter") || strings.Contains(strings.ToLower(config.BaseURL), "openrouter.ai")) {
+		actualProvider = "openrouter"
+		fmt.Printf("[ImageGen] Auto-switching to OpenRouter client due to model/url\n")
+	}
+
+	fmt.Printf("[ImageGen] Provider: %s, Model: %s, BaseURL: %s\n", actualProvider, model, config.BaseURL)
 
 	// 根据 provider 自动设置默认端点
 	var endpoint string
@@ -521,6 +543,9 @@ func (s *ImageGenerationService) getImageClient(provider string) (image.ImageCli
 	case "gemini", "google":
 		endpoint = "/v1beta/models/{model}:generateContent"
 		return image.NewGeminiImageClient(config.BaseURL, config.APIKey, model, endpoint), nil
+	case "openrouter":
+		fmt.Printf("[ImageGen] Using OpenRouter client\n")
+		return image.NewOpenRouterImageClient(config.BaseURL, config.APIKey, model), nil
 	default:
 		endpoint = "/images/generations"
 		return image.NewOpenAIImageClient(config.BaseURL, config.APIKey, model, endpoint), nil
@@ -555,11 +580,20 @@ func (s *ImageGenerationService) getImageClientWithModel(provider string, modelN
 		model = config.Model[0]
 	}
 
-	// 使用配置中的 provider，如果没有则使用传入的 provider
+	// 使用配置中的 provider，如果没有则使用传入 the provider
 	actualProvider := config.Provider
 	if actualProvider == "" {
 		actualProvider = provider
 	}
+	
+	// 如果提供商是 openai 或者是默认值，但模型名称包含 openrouter 或者是 openrouter.ai 的 URL
+	if (actualProvider == "openai" || actualProvider == "") && 
+		(strings.Contains(strings.ToLower(model), "openrouter") || strings.Contains(strings.ToLower(config.BaseURL), "openrouter.ai")) {
+		actualProvider = "openrouter"
+		fmt.Printf("[ImageGenModel] Auto-switching to OpenRouter client due to model/url\n")
+	}
+
+	fmt.Printf("[ImageGenModel] Provider: %s, Model: %s, BaseURL: %s\n", actualProvider, model, config.BaseURL)
 
 	// 根据 provider 自动设置默认端点
 	var endpoint string
@@ -579,6 +613,9 @@ func (s *ImageGenerationService) getImageClientWithModel(provider string, modelN
 	case "gemini", "google":
 		endpoint = "/v1beta/models/{model}:generateContent"
 		return image.NewGeminiImageClient(config.BaseURL, config.APIKey, model, endpoint), nil
+	case "openrouter":
+		fmt.Printf("[ImageGenModel] Using OpenRouter client\n")
+		return image.NewOpenRouterImageClient(config.BaseURL, config.APIKey, model), nil
 	default:
 		endpoint = "/images/generations"
 		return image.NewOpenAIImageClient(config.BaseURL, config.APIKey, model, endpoint), nil

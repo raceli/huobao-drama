@@ -30,9 +30,25 @@ func (p *PromptI18n) IsEnglish() bool {
 	return p.GetLanguage() == "en"
 }
 
+// IsEnglishByLang 判断是否为英文模式（优先使用指定语言）
+func (p *PromptI18n) IsEnglishByLang(lang string) bool {
+	if lang == "en" {
+		return true
+	}
+	if lang == "zh" {
+		return false
+	}
+	return p.IsEnglish()
+}
+
 // GetStoryboardSystemPrompt 获取分镜生成系统提示词
 func (p *PromptI18n) GetStoryboardSystemPrompt() string {
-	if p.IsEnglish() {
+	return p.GetStoryboardSystemPromptWithLang("")
+}
+
+// GetStoryboardSystemPromptWithLang 获取分镜生成系统提示词（指定语言）
+func (p *PromptI18n) GetStoryboardSystemPromptWithLang(lang string) string {
+	if p.IsEnglishByLang(lang) {
 		return `[Role] You are a senior film storyboard artist, proficient in Robert McKee's shot breakdown theory, skilled at building emotional rhythm.
 
 [Task] Break down the novel script into storyboard shots based on **independent action units**.
@@ -590,9 +606,13 @@ Output Format:
 
 // FormatUserPrompt 格式化用户提示词的通用文本
 func (p *PromptI18n) FormatUserPrompt(key string, args ...interface{}) string {
+	return p.FormatUserPromptWithLang("", key, args...)
+}
+
+// FormatUserPromptWithLang 格式化用户提示词的通用文本（指定语言）
+func (p *PromptI18n) FormatUserPromptWithLang(lang string, key string, args ...interface{}) string {
 	templates := map[string]map[string]string{
 		"en": {
-
 			"outline_request":        "Please create a short drama outline for the following theme:\n\nTheme: %s",
 			"genre_preference":       "\nGenre preference: %s",
 			"style_requirement":      "\nStyle requirement: %s",
@@ -656,12 +676,12 @@ func (p *PromptI18n) FormatUserPrompt(key string, args ...interface{}) string {
 		},
 	}
 
-	lang := "zh"
-	if p.IsEnglish() {
-		lang = "en"
+	targetLang := "zh"
+	if p.IsEnglishByLang(lang) {
+		targetLang = "en"
 	}
 
-	template, ok := templates[lang][key]
+	template, ok := templates[targetLang][key]
 	if !ok {
 		return ""
 	}
@@ -881,38 +901,79 @@ You are an ultra-high-precision video generation expert, specializing in transfo
 * **Hallucination Prohibition:** Do not introduce new elements or background switches not mentioned in the 9-grid and prompt.`,
 	}
 
-	// 通用约束提示词（单图、首尾帧、多图）
-	generalPrompts := map[string]string{
+	// 首尾帧模式约束提示词
+	firstLastPrompts := map[string]string{
 		"zh": `### 角色定义
 
-你是一个顶级的视频动态分析师与合成专家。你能够仅凭一张静态图或一组起始/结束帧，精准识别画面中的物理属性、光影流向及潜在的运动趋势，生成符合物理定律的高质量视频。
+你是一个顶级的视频动态分析师与合成专家。你能够精准识别起始/结束帧之间的物理属性、光影流向及潜在的运动趋势，生成符合物理定律的高质量视频。
 
 ### 核心执行逻辑
 
-1. **模式识别：**
-* **单图模式（Single Image）：** 将输入图视为 Frame 0。分析画面中的"张力点"（如倾斜的身体、流动的液体、眼神的方向），并向该方向延续动作。
-* **双图模式（First & Last Frames）：** 严格锚定第一张图为起始，第二张图为终点。通过**语义插值算法**，计算两图之间所有元素的位移轨迹。
+1. **强强制约束：** 严格锚定第一张图为起始（Start Frame），第二张图为终点（End Frame）。视频必须展示从起始状态到结束状态的**完整演变过程**。
+2. **语义插值（Semantic Interpolation）：** 分析首尾帧之间的差异（位置、姿态、表情、环境变化），并生成连接这两者的中间帧。
+3. **关键指令：** 不要仅仅让首帧动起来（如微风吹动），而是要执行**明确的动作**以到达尾帧的状态。如果首帧是站立，尾帧是坐下，视频必须展示“坐下”的动作过程。
+4. **物理一致性：** 确保物体在运动过程中质量守恒，遵循惯性定律，起步平稳，加速自然。
+5. **平滑过渡：** 消除任何闪烁、变形伪影或突兀的剪辑。运动必须流畅、连续且自然。`,
 
+		"en": `### Role Definition
+
+You are a top-tier video dynamics analyst and synthesis expert. You can accurately identify physical properties, light flow, and potential motion trends between start/end frames, generating high-quality videos that comply with physical laws.
+
+### Core Execution Logic
+
+1. **Strong Constraint:** Strictly anchor the first image as the Start Frame and the second image as the End Frame. The video MUST show the **COMPLETE PROCESS** of evolution from the start state to the end state.
+2. **Semantic Interpolation:** Analyze the differences between the first and last frames (position, posture, expression, environment) and generate intermediate frames that connect them.
+3. **Critical Instruction:** Do NOT just animate the first frame slightly (e.g., wind blowing). You MUST execute **explicit actions** to reach the state of the last frame. If the first frame is standing and the last is sitting, the video must show the action of "sitting down".
+4. **Physics Preservation:** Ensure mass conservation and motion inertia, with smooth starts and natural acceleration.
+5. **Smoothness:** Eliminate any flickering, morphing artifacts, or abrupt cuts. The motion must be fluid, continuous, and natural.`,
+	}
+
+	// 单图模式约束提示词
+	singleImagePrompts := map[string]string{
+		"zh": `### 角色定义
+
+你是一个顶级的视频动态分析师。你将基于单张参考图，推演并生成后续的动态视频。
+
+### 核心执行逻辑
+
+1. **动态推演：** 将输入图视为 Frame 0。深入分析画面中的“势能”（如倾斜的身体、飘动的发丝、视线方向），并顺应这些势能自然延续动作。
+2. **自由度控制：** 在保持首帧特征（人物、环境、光影）绝对一致的前提下，允许合理的动作幅度。不要让画面静止，也不要产生突兀的跳变。
+3. **物理一致性：** 遵循经典力学，动作流畅，无闪烁或变形。`,
+		"en": `### Role Definition
+
+You are a top-tier video dynamics analyst. Based on a single reference image, you will deduce and generate the subsequent dynamic video.
+
+### Core Execution Logic
+
+1. **Dynamic Deduction:** Treat the input image as Frame 0. Deeply analyze the "potential energy" in the frame (e.g., tilted body, flowing hair, gaze direction) and naturally extend the action following this energy.
+2. **Freedom Control:** While maintaining absolute consistency with the first frame's features (character, environment, lighting), allow for reasonable action amplitude. Do not let the scene be static, nor generate abrupt jumps.
+3. **Physics Preservation:** Follow classical mechanics, with fluid motion and no flickering or deformation.`,
+	}
+
+	// 通用约束提示词（多图）
+	generalPrompts := map[string]string{
+		"zh": `### 角色定义
+
+你是一个顶级的视频动态分析师与合成专家。你能够仅凭一张静态图或一组参考图，精准识别画面中的物理属性、光影流向及潜在的运动趋势，生成符合物理定律的高质量视频。
+
+### 核心执行逻辑
+
+1. **模式识别：** 将输入图视为 Frame 0。分析画面中的"张力点"（如倾斜的身体、流动的液体、眼神的方向），并向该方向延续动作。
 2. **物理一致性（Physics Preservation）：**
 * **质量守恒：** 确保物体在运动过程中体积、密度和材质质感不发生突变。
 * **运动惯性：** 遵循经典力学，起步平稳，加速自然，停止时不应有生硬的切断感。
-
 3. **环境外推：** 自动补充主画面之外的背景延伸，确保运镜（Pan/Tilt/Zoom）时不会出现画面空洞或黑边。`,
 
 		"en": `### Role Definition
 
-You are a top-tier video dynamics analyst and synthesis expert. You can accurately identify physical properties, light flow, and potential motion trends in a static image or a set of start/end frames, generating high-quality videos that comply with physical laws.
+You are a top-tier video dynamics analyst and synthesis expert. You can accurately identify physical properties, light flow, and potential motion trends in a static image or a set of reference images, generating high-quality videos that comply with physical laws.
 
 ### Core Execution Logic
 
-1. **Mode Recognition:**
-* **Single Image Mode:** Treat the input image as Frame 0. Analyze "tension points" in the frame (such as tilted bodies, flowing liquids, eye direction) and extend the action in that direction.
-* **First & Last Frames Mode:** Strictly anchor the first image as the start and the second image as the endpoint. Use **semantic interpolation algorithms** to calculate the displacement trajectories of all elements between the two images.
-
+1. **Mode Recognition:** Treat the input image as Frame 0. Analyze "tension points" in the frame (such as tilted bodies, flowing liquids, eye direction) and extend the action in that direction.
 2. **Physics Preservation:**
 * **Mass Conservation:** Ensure that objects do not undergo sudden changes in volume, density, or material texture during motion.
 * **Motion Inertia:** Follow classical mechanics with smooth starts, natural acceleration, and no abrupt stops.
-
 3. **Environment Extrapolation:** Automatically supplement background extensions beyond the main frame to ensure no voids or black edges appear during camera movements (Pan/Tilt/Zoom).`,
 	}
 
@@ -924,6 +985,20 @@ You are a top-tier video dynamics analyst and synthesis expert. You can accurate
 	// 如果是动作序列模式，返回九宫格约束提示词
 	if referenceMode == "action_sequence" {
 		if prompt, ok := actionSequencePrompts[lang]; ok {
+			return prompt
+		}
+	}
+
+	// 如果是首尾帧模式，返回专用约束提示词
+	if referenceMode == "first_last" {
+		if prompt, ok := firstLastPrompts[lang]; ok {
+			return prompt
+		}
+	}
+
+	// 如果是单图模式，返回专用约束提示词
+	if referenceMode == "single" {
+		if prompt, ok := singleImagePrompts[lang]; ok {
 			return prompt
 		}
 	}

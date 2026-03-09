@@ -31,15 +31,17 @@ func (h *StoryboardHandler) GenerateStoryboard(c *gin.Context) {
 
 	// 接收可选的 model 参数
 	var req struct {
-		Model string `json:"model"`
+		Model    string `json:"model"`
+		Language string `json:"language"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		// 如果没有提供body或者解析失败，使用空字符串（使用默认模型）
 		req.Model = ""
+		req.Language = ""
 	}
 
 	// 调用生成服务，该服务已经是异步的，会返回任务ID
-	taskID, err := h.storyboardService.GenerateStoryboard(episodeID, req.Model)
+	taskID, err := h.storyboardService.GenerateStoryboard(episodeID, req.Model, req.Language)
 	if err != nil {
 		h.log.Errorw("Failed to generate storyboard", "error", err, "episode_id", episodeID)
 		response.InternalError(c, err.Error())
@@ -109,4 +111,37 @@ func (h *StoryboardHandler) DeleteStoryboard(c *gin.Context) {
 	}
 
 	response.Success(c, nil)
+}
+
+// RegenerateStoryboardAttributes 重新生成单个分镜的所有属性
+func (h *StoryboardHandler) RegenerateStoryboardAttributes(c *gin.Context) {
+	storyboardIDStr := c.Param("id")
+	storyboardID, err := strconv.ParseUint(storyboardIDStr, 10, 32)
+	if err != nil {
+		response.BadRequest(c, "Invalid ID")
+		return
+	}
+
+	var req struct {
+		Model    string `json:"model"`
+		Language string `json:"language"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		// 如果没有提供body或者解析失败，使用空字符串（使用默认模型）
+		req.Model = ""
+		req.Language = ""
+	}
+
+	taskID, err := h.storyboardService.RegenerateStoryboardAttributes(uint(storyboardID), req.Model, req.Language)
+	if err != nil {
+		h.log.Errorw("Failed to regenerate storyboard attributes", "error", err, "storyboard_id", storyboardID)
+		response.InternalError(c, err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{
+		"task_id": taskID,
+		"status":  "pending",
+		"message": "分镜属性优化任务已创建...",
+	})
 }

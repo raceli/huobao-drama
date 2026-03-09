@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -78,7 +79,11 @@ func (c *OpenAIImageClient) GenerateImage(prompt string, opts ...ImageOption) (*
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	url := c.BaseURL + c.Endpoint
+	// Ensure URL is constructed correctly without double slashes
+	baseURL := strings.TrimSuffix(c.BaseURL, "/")
+	endpoint := strings.TrimPrefix(c.Endpoint, "/")
+	url := baseURL + "/" + endpoint
+
 	fmt.Printf("[OpenAI Image] Request URL: %s\n", url)
 	fmt.Printf("[OpenAI Image] Request Body: %s\n", string(jsonData))
 

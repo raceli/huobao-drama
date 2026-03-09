@@ -61,7 +61,7 @@ type GenerateStoryboardResult struct {
 	Total       int          `json:"total"`
 }
 
-func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (string, error) {
+func (s *StoryboardService) GenerateStoryboard(episodeID string, model string, language string) (string, error) {
 	// 从数据库获取剧集信息
 	var episode struct {
 		ID            string
@@ -123,37 +123,116 @@ func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (
 	}
 
 	// 使用国际化提示词
-	systemPrompt := s.promptI18n.GetStoryboardSystemPrompt()
+	systemPrompt := s.promptI18n.GetStoryboardSystemPromptWithLang(language)
 
-	scriptLabel := s.promptI18n.FormatUserPrompt("script_content_label")
-	taskLabel := s.promptI18n.FormatUserPrompt("task_label")
-	taskInstruction := s.promptI18n.FormatUserPrompt("task_instruction")
-	charListLabel := s.promptI18n.FormatUserPrompt("character_list_label")
-	charConstraint := s.promptI18n.FormatUserPrompt("character_constraint")
-	sceneListLabel := s.promptI18n.FormatUserPrompt("scene_list_label")
-	sceneConstraint := s.promptI18n.FormatUserPrompt("scene_constraint")
+	scriptLabel := s.promptI18n.FormatUserPromptWithLang(language, "script_content_label")
+	taskLabel := s.promptI18n.FormatUserPromptWithLang(language, "task_label")
+	taskInstruction := s.promptI18n.FormatUserPromptWithLang(language, "task_instruction")
+	charListLabel := s.promptI18n.FormatUserPromptWithLang(language, "character_list_label")
+	charConstraint := s.promptI18n.FormatUserPromptWithLang(language, "character_constraint")
+	sceneListLabel := s.promptI18n.FormatUserPromptWithLang(language, "scene_list_label")
+	sceneConstraint := s.promptI18n.FormatUserPromptWithLang(language, "scene_constraint")
 
-	prompt := fmt.Sprintf(`%s
+	// 国际化分镜要求
+	var detailRequirements string
+	if s.promptI18n.IsEnglishByLang(language) {
+		detailRequirements = `[Storyboard Elements] Each shot focuses on a single action, description must be detailed and specific:
+1. **Shot Title (title)**: Summarize core content or emotion in 3-5 words
+   - E.g.: "Waking from Nightmare", "Staring in Thought", "Fleeing Scene", "Accidental Discovery"
+2. **Time**: [Morning/Afternoon/Late Night/Specific Time + Detailed Lighting Description]
+   - E.g.: "Late night 22:30 · Moonlight slants through broken window into room, creating light and dark boundaries"
+3. **Location**: [Complete Scene Description + Spatial Layout + Environmental Details]
+   - E.g.: "Abandoned pier warehouse · Rusted shelves standing, water on ground reflecting weak light, rotting wooden boxes piled in corner"
+4. **Shot Design**:
+   - **Shot Type (shot_type)**: [Extreme Long Shot/Long Shot/Medium Shot/Close-Up/Extreme Close-Up]
+   - **Camera Angle (angle)**: [Eye-level/Low-angle/High-angle/Side/Back]
+   - **Movement (movement)**: [Fixed/Push/Pull/Pan/Follow/Tracking]
+5. **Character Action**: **Detailed Action Description**, including [Who + Specific Action + Body Details + Expression State]
+   - E.g.: "Chen Zheng bends down and pries the safe door with a crowbar, veins bulging on his arms, brows furrowed, sweat dripping down his cheek"
+6. **Dialogue/Monologue**: Extract complete dialogue or monologue in this shot (empty string if none)
+7. **Visual Result**: Immediate consequence of action + Visual Details + Atmosphere Change
+   - E.g.: "The safe door pops open with a metallic clang, dust rising in the light beam, empty inside except for old newspapers, Chen Zheng's expression turns from expectation to disappointment"
+8. **Atmosphere**: Light Texture + Color Tone + Sound Environment + Overall Mood
+   - E.g.: "Dim cold tone, only flashlight beam moving, sound of waves hitting the pier in distance, oppressive and dull"
+9. **BGM Prompt (bgm_prompt)**: Describe the atmosphere, rhythm, and emotion of the background music (empty string if none)
+   - E.g.: "Low and tense strings, slow rhythm, creating oppressive suspense"
+10. **Sound Effect (sound_effect)**: Describe key sound effects (empty string if none)
+    - E.g.: "Metal clashing, dust floating sound, waves hitting"
+11. **Audience Emotion**: [Emotion Type] ([Intensity: ↑↑↑/↑↑/↑/→/↓] + [Point: Suspense/Release/Reversal])
 
-%s
-%s
+[Output Format] Please output in JSON format, each shot containing the following fields (**all descriptive fields must be detailed and complete**):
+{
+  "storyboards": [
+    {
+      "shot_number": 1,
+      "title": "Waking from Nightmare",
+      "shot_type": "Long Shot",
+      "angle": "High-angle 45 degrees",
+      "time": "...",
+      "location": "...",
+      "scene_id": 1,
+      "movement": "Fixed",
+      "action": "...",
+      "dialogue": "...",
+      "result": "...",
+      "atmosphere": "...",
+      "emotion": "Curiosity↑↑ to Disappointment↓ (Reversal)",
+      "duration": 9,
+      "bgm_prompt": "...",
+      "sound_effect": "...",
+      "characters": [159],
+      "is_primary": true
+    }
+  ]
+}
 
-%s%s
+**Dialogue Field Note**:
+- Format: Character Name: "Line content"
+- Multiple characters: Character A: "..." Character B: "..."
+- Monologue: (Monologue) Content
+- Narration: (Narration) Content
+- Empty string if no dialogue: ""
+- **Dialogue must be extracted from original script, keeping original flavor**
 
-%s
-%s
+**Character and Background Requirements**:
+- characters field must include all character IDs appearing in the shot
+- scene_id field must select the most matching background ID from the list
+- If no suitable background exists, use null
 
-%s
+**Duration Estimation Rules (Seconds)**:
+- **All shots must be between 4-12 seconds**
+- **Estimation Principle**: Based on dialogue length, action complexity, and emotional rhythm
+- **Steps**:
+  1. **Base Duration**:
+     - Dialogue only: 4s
+     - Action only: 5s
+     - Mixed: 6s
+  2. **Dialogue Adjustment**:
+     - None: +0s
+     - Short (1-20 chars): +1-2s
+     - Medium (21-50 chars): +2-4s
+     - Long (>50 chars): +4-6s
+  3. **Action Adjustment**:
+     - Static: +0s
+     - Simple (Turn, pick up): +0-1s
+     - Normal (Walk, sit): +1-2s
+     - Complex (Fight, chase): +2-4s
+     - Environmental: +2-5s
+  4. **Final Duration** = Base + Dialogue + Action (Must be 4-12s)
 
-%s
-%s
+**Special Requirements**:
+- **EXTREMELY IMPORTANT: Must completely break down the entire script 100%%, no skipping, no compressing**
+- **Every dialogue, every action, every scene change must have a corresponding shot**
+- **Better to have more shots than missing plot**
+- **Strictly follow JSON format**
 
-%s
-
-【剧本原文】
-%s
-
-【分镜要素】每个镜头聚焦单一动作，描述要详尽具体：
+**Detailed Description Principles**:
+- Describe as if telling a blind person
+- Include sensory details: visual, auditory, tactile
+- Describe lighting, color, texture, motion
+- Provide enough information for video generation AI`
+	} else {
+		detailRequirements = `【分镜要素】每个镜头聚焦单一动作，描述要详尽具体：
 1. **镜头标题(title)**：用3-5个字概括该镜头的核心内容或情绪
    - 例如："噩梦惊醒"、"对视沉思"、"逃离现场"、"意外发现"
 2. **时间**：[清晨/午后/深夜/具体时分+详细光线描述]
@@ -171,9 +250,9 @@ func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (
    - 例如："保险箱门弹开发出金属碰撞声，扬起灰尘在光束中飘散，箱内空无一物只有陈旧报纸，陈峥表情从期待转为失望"
 8. **环境氛围**：光线质感+色调+声音环境+整体氛围
    - 例如："昏暗冷色调，只有手电筒光束晃动，远处传来海浪拍打声，压抑沉闷"
-9. **配乐提示(bgm_prompt)**：描述该镜头配乐的氛围、节奏、情绪（如无特殊要求则为空字符串）
+9. **配乐提示(bgm_prompt)**：描述该镜头配乐的氛围、节奏、情绪（如无特殊要求则为空字符串）。**必须使用中文描述**。
    - 例如："低沉紧张的弦乐，节奏缓慢，营造压抑氛围"
-10. **音效描述(sound_effect)**：描述该镜头的关键音效（如无特殊音效则为空字符串）
+10. **音效描述(sound_effect)**：描述该镜头的关键音效（如无特殊音效则为空字符串）。**必须使用中文描述**。
     - 例如："金属碰撞声、脚步声、海浪拍打声"
 11. **观众情绪**：[情绪类型]（[强度：↑↑↑/↑↑/↑/→/↓] + [落点：悬置/释放/反转]）
 
@@ -199,26 +278,6 @@ func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (
       "sound_effect": "金属碰撞声、灰尘飘散声、海浪拍打声",
       "characters": [159],
       "is_primary": true
-    },
-    {
-      "shot_number": 2,
-      "title": "对视沉思",
-      "shot_type": "近景",
-      "angle": "平视",
-      "time": "深夜22:31·仓库内光线昏暗，只有手电筒光从侧面照亮两人脸部轮廓",
-      "location": "废弃码头仓库·保险箱旁，背景是模糊的货架剪影",
-      "scene_id": 1,
-      "movement": "推镜",
-      "action": "陈峥缓缓转身，目光与身后的李芳对视，李芳手握手电筒，光束在两人之间晃动，眼神中透露疑惑和警惕",
-      "dialogue": "陈峥：\"我们被耍了，这里根本没有我们要找的东西。\" 李芳：\"现在怎么办？我们的时间不多了。\"",
-      "result": "两人站在昏暗中陷入沉思，手电筒光束照在地面形成圆形光斑，背景传来微弱的金属摩擦声，气氛紧张凝重",
-      "atmosphere": "低调光线·暗部占画面70%，侧面硬光勾勒人物轮廓，冷暖光对比强烈，海风吹过产生呼啸声，营造紧迫感",
-      "emotion": "紧张感↑↑·警惕↑↑（悬置）",
-      "duration": 7,
-      "bgm_prompt": "紧张感逐渐升级的音效，低频持续音",
-      "sound_effect": "呼吸声、金属摩擦声、海风呼啸声",
-      "characters": [159, 160],
-      "is_primary": true
     }
   ]
 }
@@ -235,43 +294,29 @@ func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (
 - characters字段必须包含该镜头中出现的所有角色ID（数字数组格式）
 - 只提取实际出现的角色ID，不出现角色则为空数组[]
 - **角色ID必须严格使用【本剧可用角色列表】中的id字段（数字），不得使用其他ID或自创角色**
-- 例如：如果镜头中出现李明(id:159)和王芳(id:160)，则characters字段应为[159, 160]
 - scene_id字段必须从【本剧已提取的场景背景列表】中选择最匹配的背景ID（数字）
 - 如果列表中没有合适的背景，则scene_id填null
-- 例如：如果镜头发生在"城市公寓卧室·凌晨"，应选择id为1的场景背景
 
 **duration时长估算规则（秒）**：
 - **所有镜头时长必须在4-12秒范围内**，确保节奏合理流畅
 - **综合估算原则**：时长由对话内容、动作复杂度、情绪节奏三方面综合决定
-
-**估算步骤**：
+- **估算步骤**：
 1. **基础时长**（从场景内容判断）：
    - 纯对话场景（无明显动作）：基础4秒
    - 纯动作场景（无对话）：基础5秒
    - 对话+动作混合场景：基础6秒
-
 2. **对话调整**（根据台词字数增加时长）：
    - 无对话：+0秒
    - 短对话（1-20字）：+1-2秒
    - 中等对话（21-50字）：+2-4秒
    - 长对话（51字以上）：+4-6秒
-
 3. **动作调整**（根据动作复杂度增加时长）：
    - 无动作/静态：+0秒
    - 简单动作（表情、转身、拿物品）：+0-1秒
    - 一般动作（走动、开门、坐下）：+1-2秒
    - 复杂动作（打斗、追逐、大幅度移动）：+2-4秒
    - 环境展示（全景扫描、氛围营造）：+2-5秒
-
 4. **最终时长** = 基础时长 + 对话调整 + 动作调整，确保结果在4-12秒范围内
-
-**示例**：
-- "陈峥转身离开"（简单动作，无对话）：5 + 0 + 1 = 6秒
-- "李芳：\"你要去哪里？\""（短对话，无动作）：4 + 2 + 0 = 6秒  
-- "陈峥推开房门，李芳：\"终于找到你了，这些年你去哪了？\""（一般动作+中等对话）：6 + 3 + 2 = 11秒
-- "两人在雨中激烈搏斗，陈峥：\"住手！\""（复杂动作+短对话）：6 + 2 + 4 = 12秒
-
-**重要**：准确估算每个镜头时长，所有分镜时长之和将作为剧集总时长
 
 **特别要求**：
 - **【极其重要】必须100%%完整拆解整个剧本，不得省略、跳过、压缩任何剧情内容**
@@ -296,19 +341,15 @@ func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (
 1. **时间(time)字段**：必须包含≥15字的详细描述
    - ✓ 好例子："深夜22:30·月光从破窗斜射入仓库，在地面积水中形成银白色反光，墙角昏暗不清"
    - ✗ 差例子："深夜"
-
 2. **地点(location)字段**：必须包含≥20字的详细场景描述
    - ✓ 好例子："废弃码头仓库·锈蚀货架林立，地面积水反射微弱灯光，墙角堆放腐朽木箱和渔网，空气中弥漫潮湿霉味"
    - ✗ 差例子："仓库"
-
 3. **动作(action)字段**：必须包含≥25字的详细动作描述，包括肢体细节和表情
    - ✓ 好例子："陈峥弯腰双手握住撬棍用力撬动保险箱门，手臂青筋暴起，眉头紧锁，汗水从额头滑落脸颊，呼吸急促"
    - ✗ 差例子："陈峥打开保险箱"
-
 4. **结果(result)字段**：必须包含≥25字的详细视觉结果描述
    - ✓ 好例子："保险箱门突然弹开发出刺耳金属声，扬起灰尘在手电筒光束中飘散，箱内空无一物只有几张发黄的旧报纸，陈峥表情从期待转为震惊和失望，瞳孔放大"
    - ✗ 差例子："门打开了"
-
 5. **氛围(atmosphere)字段**：必须包含≥20字的环境氛围描述，包括光线、色调、声音
    - ✓ 好例子："昏暗冷色调·青灰色为主，只有手电筒光束在黑暗中晃动，远处传来海浪拍打码头的沉闷声，整体氛围压抑沉重"
    - ✗ 差例子："昏暗"
@@ -318,7 +359,30 @@ func (s *StoryboardService) GenerateStoryboard(episodeID string, model string) (
 - 包含感官细节：视觉、听觉、触觉、嗅觉
 - 描述光线、色彩、质感、动态
 - 为视频生成AI提供足够的画面构建信息
-- 避免抽象词汇，使用具象的视觉化描述`, systemPrompt, scriptLabel, scriptContent, taskLabel, taskInstruction, charListLabel, characterList, charConstraint, sceneListLabel, sceneList, sceneConstraint)
+- 避免抽象词汇，使用具象的视觉化描述`
+	}
+
+	prompt := fmt.Sprintf(`%s
+
+%s
+%s
+
+%s%s
+
+%s
+%s
+
+%s
+
+%s
+%s
+
+%s
+
+【剧本原文】
+%s
+
+%s`, systemPrompt, scriptLabel, scriptContent, taskLabel, taskInstruction, charListLabel, characterList, charConstraint, sceneListLabel, sceneList, sceneConstraint, scriptContent, detailRequirements)
 
 	// 创建异步任务
 	task, err := s.taskService.CreateTask("storyboard_generation", episodeID)

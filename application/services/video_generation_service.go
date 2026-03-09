@@ -216,7 +216,16 @@ func (s *VideoGenerationService) ProcessVideoGeneration(videoGenID uint) {
 		opts = append(opts, video.WithModel(videoGen.Model))
 	}
 	if videoGen.Duration != nil {
-		opts = append(opts, video.WithDuration(*videoGen.Duration))
+		duration := *videoGen.Duration
+		if isVeo3ModelName(videoGen.Model) {
+			if duration < 4 {
+				duration = 4
+			}
+			if duration > 8 {
+				duration = 8
+			}
+		}
+		opts = append(opts, video.WithDuration(duration))
 	}
 	if videoGen.FPS != nil {
 		opts = append(opts, video.WithFPS(*videoGen.FPS))
@@ -258,6 +267,24 @@ func (s *VideoGenerationService) ProcessVideoGeneration(videoGenID uint) {
 					opts = append(opts, video.WithLastFrame(*videoGen.LastFrameURL))
 				} else {
 					opts = append(opts, video.WithLastFrame(lastFrameBase64))
+				}
+			}
+			if videoGen.ReferenceImageURLs != nil {
+				var imageURLs []string
+				if err := json.Unmarshal([]byte(*videoGen.ReferenceImageURLs), &imageURLs); err == nil {
+					var base64Images []string
+					for _, imgURL := range imageURLs {
+						base64Img, err := s.convertImageToBase64(imgURL)
+						if err != nil {
+							s.log.Warnw("Failed to convert keyframe image to base64, using original URL", "error", err, "url", imgURL)
+							base64Images = append(base64Images, imgURL)
+						} else {
+							base64Images = append(base64Images, base64Img)
+						}
+					}
+					if len(base64Images) > 0 {
+						opts = append(opts, video.WithReferenceImages(base64Images))
+					}
 				}
 			}
 		case "multiple":
@@ -411,6 +438,11 @@ func (s *VideoGenerationService) pollTaskStatus(videoGenID uint, taskID string, 
 		result, err := client.GetTaskStatus(taskID)
 		if err != nil {
 			s.log.Errorw("Failed to get task status", "error", err, "task_id", taskID, "attempt", attempt+1)
+			errMsg := err.Error()
+			if strings.Contains(errMsg, "User location is not supported") || strings.Contains(errMsg, "FAILED_PRECONDITION") {
+				s.updateVideoGenError(videoGenID, errMsg)
+				return
+			}
 			// Continue polling on error - might be transient network issue
 			// Will eventually timeout after maxAttempts if error persists
 			continue
@@ -448,10 +480,17 @@ func (s *VideoGenerationService) pollTaskStatus(videoGenID uint, taskID string, 
 
 func (s *VideoGenerationService) completeVideoGeneration(videoGenID uint, videoURL string, duration *int, width *int, height *int, firstFrameURL *string) {
 	var localVideoPath *string
+	persistedVideoURL := videoURL
 
-	// 下载视频到本地存储并保存相对路径到数据库
 	if s.localStorage != nil && videoURL != "" {
-		downloadResult, err := s.localStorage.DownloadFromURLWithPath(videoURL, "videos")
+		headers := s.buildVideoDownloadHeaders(videoURL)
+		var downloadResult *storage.DownloadResult
+		var err error
+		if len(headers) > 0 {
+			downloadResult, err = s.localStorage.DownloadFromURLWithPathAndHeaders(videoURL, "videos", headers)
+		} else {
+			downloadResult, err = s.localStorage.DownloadFromURLWithPath(videoURL, "videos")
+		}
 		if err != nil {
 			s.log.Warnw("Failed to download video to local storage",
 				"error", err,
@@ -459,6 +498,7 @@ func (s *VideoGenerationService) completeVideoGeneration(videoGenID uint, videoU
 				"original_url", videoURL)
 		} else {
 			localVideoPath = &downloadResult.RelativePath
+			persistedVideoURL = downloadResult.URL
 			s.log.Infow("Video downloaded to local storage",
 				"id", videoGenID,
 				"original_url", videoURL,
@@ -503,7 +543,13 @@ func (s *VideoGenerationService) completeVideoGeneration(videoGenID uint, videoU
 
 	// 下载首帧图片到本地存储（仅用于缓存，不更新数据库）
 	if firstFrameURL != nil && *firstFrameURL != "" && s.localStorage != nil {
-		_, err := s.localStorage.DownloadFromURL(*firstFrameURL, "video_frames")
+		headers := s.buildVideoDownloadHeaders(*firstFrameURL)
+		var err error
+		if len(headers) > 0 {
+			_, err = s.localStorage.DownloadFromURLWithPathAndHeaders(*firstFrameURL, "video_frames", headers)
+		} else {
+			_, err = s.localStorage.DownloadFromURL(*firstFrameURL, "video_frames")
+		}
 		if err != nil {
 			s.log.Warnw("Failed to download first frame to local storage",
 				"error", err,
@@ -519,7 +565,7 @@ func (s *VideoGenerationService) completeVideoGeneration(videoGenID uint, videoU
 	// 数据库中保存原始URL和本地路径
 	updates := map[string]interface{}{
 		"status":     models.VideoStatusCompleted,
-		"video_url":  videoURL,
+		"video_url":  persistedVideoURL,
 		"local_path": localVideoPath,
 	}
 	// 只有当 duration 大于 0 时才保存，避免保存无效的 0 值
@@ -546,7 +592,7 @@ func (s *VideoGenerationService) completeVideoGeneration(videoGenID uint, videoU
 		if videoGen.StoryboardID != nil {
 			// 更新 Storyboard 的 video_url 和 duration
 			storyboardUpdates := map[string]interface{}{
-				"video_url": videoURL,
+				"video_url": persistedVideoURL,
 			}
 			// 只有当 duration 大于 0 时才更新，避免用无效的 0 值覆盖
 			if duration != nil && *duration > 0 {
@@ -560,7 +606,38 @@ func (s *VideoGenerationService) completeVideoGeneration(videoGenID uint, videoU
 		}
 	}
 
-	s.log.Infow("Video generation completed", "id", videoGenID, "url", videoURL, "duration", duration)
+	s.log.Infow("Video generation completed", "id", videoGenID, "url", persistedVideoURL, "duration", duration)
+}
+
+func (s *VideoGenerationService) buildVideoDownloadHeaders(videoURL string) map[string]string {
+	if !strings.Contains(videoURL, "generativelanguage.googleapis.com") {
+		return nil
+	}
+	apiKey := s.getVideoProviderAPIKey("google", "gemini")
+	if apiKey == "" {
+		return nil
+	}
+	return map[string]string{
+		"x-goog-api-key": apiKey,
+	}
+}
+
+func (s *VideoGenerationService) getVideoProviderAPIKey(providers ...string) string {
+	for _, provider := range providers {
+		var config models.AIServiceConfig
+		err := s.db.Where("service_type = ? AND provider = ? AND is_active = ?", "video", provider, true).
+			Order("is_default DESC, priority DESC, updated_at DESC").
+			First(&config).Error
+		if err == nil && strings.TrimSpace(config.APIKey) != "" {
+			return config.APIKey
+		}
+	}
+	return ""
+}
+
+func isVeo3ModelName(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lower, "veo3") || strings.Contains(lower, "veo-3")
 }
 
 func (s *VideoGenerationService) updateVideoGenError(videoGenID uint, errorMsg string) {
@@ -580,7 +657,36 @@ func (s *VideoGenerationService) getVideoClient(provider string, modelName strin
 	if modelName != "" {
 		config, err = s.aiService.GetConfigForModel("video", modelName)
 		if err != nil {
-			s.log.Warnw("Failed to get config for model, using default", "model", modelName, "error", err)
+			s.log.Warnw("Failed to get config for model", "model", modelName, "provider", provider, "error", err)
+			if provider != "" {
+				config = &models.AIServiceConfig{}
+				err = s.db.Where("service_type = ? AND provider = ? AND is_active = ?",
+					"video", provider, true).
+					Order("is_default DESC, priority DESC, updated_at DESC").
+					First(config).Error
+				if err != nil {
+					s.log.Warnw("Failed to get config for provider after model lookup failure, using default", "provider", provider, "error", err)
+					config, err = s.aiService.GetDefaultConfig("video")
+					if err != nil {
+						return nil, fmt.Errorf("no video AI config found: %w", err)
+					}
+				}
+			} else {
+				s.log.Warnw("Using default video config after model lookup failure", "model", modelName)
+				config, err = s.aiService.GetDefaultConfig("video")
+				if err != nil {
+					return nil, fmt.Errorf("no video AI config found: %w", err)
+				}
+			}
+		}
+	} else if provider != "" {
+		config = &models.AIServiceConfig{}
+		err = s.db.Where("service_type = ? AND provider = ? AND is_active = ?",
+			"video", provider, true).
+			Order("is_default DESC, priority DESC, updated_at DESC").
+			First(config).Error
+		if err != nil {
+			s.log.Warnw("Failed to get config for provider, using default", "provider", provider, "error", err)
 			config, err = s.aiService.GetDefaultConfig("video")
 			if err != nil {
 				return nil, fmt.Errorf("no video AI config found: %w", err)
@@ -600,12 +706,17 @@ func (s *VideoGenerationService) getVideoClient(provider string, modelName strin
 	if model == "" && len(config.Model) > 0 {
 		model = config.Model[0]
 	}
+	actualProvider := config.Provider
+	if actualProvider == "" {
+		actualProvider = provider
+	}
+	s.log.Infow("Selected video config", "provider", actualProvider, "model", model, "baseURL", baseURL)
 
 	// 根据配置中的 provider 创建对应的客户端
 	var endpoint string
 	var queryEndpoint string
 
-	switch config.Provider {
+	switch actualProvider {
 	case "chatfire":
 		endpoint = "/video/generations"
 		queryEndpoint = "/video/task/{taskId}"
@@ -623,8 +734,10 @@ func (s *VideoGenerationService) getVideoClient(provider string, modelName strin
 		return video.NewPikaClient(baseURL, apiKey, model), nil
 	case "minimax":
 		return video.NewMinimaxClient(baseURL, apiKey, model), nil
+	case "google", "gemini":
+		return video.NewGoogleVeoClient(baseURL, apiKey, model), nil
 	default:
-		return nil, fmt.Errorf("unsupported video provider: %s", provider)
+		return nil, fmt.Errorf("unsupported video provider: %s", actualProvider)
 	}
 }
 

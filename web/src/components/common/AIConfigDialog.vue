@@ -353,6 +353,19 @@ const providerConfigs: Record<AIServiceType, ProviderConfig[]> = {
       models: ["gemini-3-pro-image-preview"],
     },
     { id: "openai", name: "OpenAI", models: ["dall-e-3", "dall-e-2"] },
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      models: [
+        "google/gemini-3.1-flash-image-preview",
+        "google/gemini-2.5-flash-image",
+        "black-forest-labs/flux-1.1-pro",
+        "black-forest-labs/flux-pro",
+        "black-forest-labs/flux-dev",
+        "black-forest-labs/flux-schnell",
+        "stabilityai/sdxl",
+      ],
+    },
   ],
   video: [
     {
@@ -389,6 +402,18 @@ const providerConfigs: Record<AIServiceType, ProviderConfig[]> = {
       ],
     },
     { id: "openai", name: "OpenAI", models: ["sora-2", "sora-2-pro"] },
+    {
+      id: "google",
+      name: "Google Veo",
+      models: [
+        "veo-001",
+        "veo-2.0",
+        "veo3",
+        "veo-3",
+        "veo-3.0",
+        "veo-3.0-generate-001",
+      ],
+    },
   ],
 };
 
@@ -426,6 +451,8 @@ const fullEndpointExample = computed(() => {
   } else if (serviceType === "image") {
     if (provider === "gemini" || provider === "google") {
       endpoint = "/v1beta/models/{model}:generateContent";
+    } else if (provider === "openrouter") {
+      endpoint = "/chat/completions";
     } else {
       endpoint = "/images/generations";
     }
@@ -442,6 +469,8 @@ const fullEndpointExample = computed(() => {
       endpoint = "/video_generation";
     } else if (provider === "openai") {
       endpoint = "/videos";
+    } else if (provider === "google" || provider === "gemini") {
+      endpoint = "/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:predict";
     } else {
       endpoint = "/video/generations";
     }
@@ -666,6 +695,8 @@ const handleProviderChange = () => {
     form.base_url = "https://ark.cn-beijing.volces.com/api/v3";
   } else if (form.provider === "openai") {
     form.base_url = "https://api.openai.com/v1";
+  } else if (form.provider === "openrouter") {
+    form.base_url = "https://openrouter.ai/api/v1";
   } else {
     // chatfire 和其他厂商
     form.base_url = "https://api.chatfire.site/v1";

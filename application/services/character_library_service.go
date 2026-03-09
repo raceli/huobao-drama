@@ -480,7 +480,8 @@ func (s *CharacterLibraryService) BatchGenerateCharacterImages(characterIDs []st
 	// 使用 goroutine 并发生成所有角色图片
 	for _, characterID := range characterIDs {
 		// 为每个角色启动单独的 goroutine
-		go func(charID string) {
+		charID := characterID // 创建副本
+		go func() {
 			imageGen, err := s.GenerateCharacterImage(charID, imageService, modelName, "") // 批量生成暂不支持自定义风格，使用默认值
 			if err != nil {
 				s.log.Errorw("Failed to generate character image in batch",
@@ -492,7 +493,7 @@ func (s *CharacterLibraryService) BatchGenerateCharacterImages(characterIDs []st
 			s.log.Infow("Character image generated in batch",
 				"character_id", charID,
 				"image_gen_id", imageGen.ID)
-		}(characterID)
+		}()
 	}
 
 	s.log.Infow("Batch character image generation tasks submitted",

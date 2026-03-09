@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,8 +85,34 @@ func (s *LocalStorage) DownloadFromURLWithPath(url, category string) (*DownloadR
 	client := &http.Client{
 		Timeout: 5 * time.Minute,
 	}
-	// 发送HTTP请求下载文件
-	resp, err := client.Get(url)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	return s.downloadFromRequest(client, req, url, category)
+}
+
+func (s *LocalStorage) DownloadFromURLWithPathAndHeaders(url, category string, headers map[string]string) (*DownloadResult, error) {
+	client := &http.Client{
+		Timeout: 5 * time.Minute,
+	}
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+
+	return s.downloadFromRequest(client, req, url, category)
+}
+
+func (s *LocalStorage) downloadFromRequest(client *http.Client, req *http.Request, sourceURL, category string) (*DownloadResult, error) {
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download file: %w", err)
 	}
@@ -96,7 +123,7 @@ func (s *LocalStorage) DownloadFromURLWithPath(url, category string) (*DownloadR
 	}
 
 	// 从URL或Content-Type推断文件扩展名
-	ext := getFileExtension(url, resp.Header.Get("Content-Type"))
+	ext := getFileExtension(sourceURL, resp.Header.Get("Content-Type"))
 
 	// 创建目录
 	dir := filepath.Join(s.basePath, category)
@@ -124,7 +151,63 @@ func (s *LocalStorage) DownloadFromURLWithPath(url, category string) (*DownloadR
 	// 返回详细信息
 	relativePath := filepath.Join(category, filename)
 	localURL := fmt.Sprintf("%s/%s/%s", s.baseURL, category, filename)
-	
+
+	return &DownloadResult{
+		URL:          localURL,
+		RelativePath: relativePath,
+		AbsolutePath: filePath,
+	}, nil
+}
+
+// SaveBase64 将 base64 编码的图片数据保存到本地存储
+func (s *LocalStorage) SaveBase64(base64Data, category string) (*DownloadResult, error) {
+	// 解析 base64 数据
+	// 格式通常为: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...
+	parts := strings.Split(base64Data, ",")
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("invalid base64 data format")
+	}
+
+	header := parts[0]
+	data := parts[1]
+
+	// 提取扩展名
+	ext := ".png" // 默认
+	if strings.Contains(header, "image/jpeg") || strings.Contains(header, "image/jpg") {
+		ext = ".jpg"
+	} else if strings.Contains(header, "image/webp") {
+		ext = ".webp"
+	} else if strings.Contains(header, "image/gif") {
+		ext = ".gif"
+	}
+
+	// 解码数据
+	decodedData, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode base64 data: %w", err)
+	}
+
+	// 创建目录
+	dir := filepath.Join(s.basePath, category)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create category directory: %w", err)
+	}
+
+	// 生成唯一文件名
+	timestamp := time.Now().Format("20060102_150405")
+	uniqueID := uuid.New().String()[:8]
+	filename := fmt.Sprintf("%s_%s%s", timestamp, uniqueID, ext)
+	filePath := filepath.Join(dir, filename)
+
+	// 保存文件
+	if err := os.WriteFile(filePath, decodedData, 0644); err != nil {
+		return nil, fmt.Errorf("failed to save file: %w", err)
+	}
+
+	// 返回详细信息
+	relativePath := filepath.Join(category, filename)
+	localURL := fmt.Sprintf("%s/%s/%s", s.baseURL, category, filename)
+
 	return &DownloadResult{
 		URL:          localURL,
 		RelativePath: relativePath,
